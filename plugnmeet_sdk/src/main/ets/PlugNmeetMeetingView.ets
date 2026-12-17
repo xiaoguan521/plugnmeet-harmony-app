@@ -378,6 +378,33 @@ export struct PlugNmeetMeetingView {
               this.callbacks.onMeetingError?.(`会议页面加载失败 (${code}): ${info}`, 'onErrorReceive');
             }
           })
+          .onHttpErrorReceive((event) => {
+            if (event) {
+              const code = event.response.getResponseCode();
+              const reqUrl = event.request.getRequestUrl();
+              this.callbacks.onMeetingLog?.('HTTP', `${code} ${reqUrl}`);
+              if (event.request.isMainFrame() || code >= 500) {
+                this.callbacks.onMeetingError?.(`HTTP ${code}: ${reqUrl}`, 'onHttpErrorReceive');
+              }
+            }
+          })
+          .onSslErrorEventReceive((event) => {
+            if (event) {
+              this.callbacks.onMeetingError?.(`SSL证书异常: ${event.url}`, 'onSslErrorEventReceive');
+              event.handler.handleCancel();
+            }
+          })
+          .onConsole((event) => {
+            if (event) {
+              const msg = event.message.getMessage();
+              const lvl = event.message.getMessageLevel();
+              this.callbacks.onMeetingLog?.(`JS(${lvl})`, msg);
+              if (lvl >= 3) {
+                this.callbacks.onMeetingError?.(msg, 'onConsole');
+              }
+            }
+            return false;
+          })
       }
     }
     .width('100%')
