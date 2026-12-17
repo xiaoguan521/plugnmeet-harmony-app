@@ -1,0 +1,14 @@
+# HarmonyOS / DevEco Studio
+.idea/
+.hvigor/
+.cxx/
+oh_modules/
+*/oh_modules/
+build/
+*/build/
+local.properties
+*.hap
+*.hsp
+*.har
+*.app
+.DS_Store

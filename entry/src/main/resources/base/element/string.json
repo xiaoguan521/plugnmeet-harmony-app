@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "神玥视频会议鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "神玥会议主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "神玥会议"
+    },
+    {
+      "name": "meeting_camera_reason",
+      "value": "用于视频会议中开启摄像头画面"
+    },
+    {
+      "name": "meeting_mic_reason",
+      "value": "用于视频会议中进行语音通话"
+    }
+  ]
+}
