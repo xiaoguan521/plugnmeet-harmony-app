@@ -1,0 +1,136 @@
+name: Build HAP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLT_URL: https://repo.huaweicloud.com/harmonyos/ohpm/5.1.0/commandline-tools-linux-x64-5.1.0.840.zip
+      BUNDLE_NAME: com.shineyue.plugnmeet.hm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache HarmonyOS command line tools
+        id: clt-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/command-line-tools
+          key: clt-linux-x64-5.1.0.840
+
+      - name: Download HarmonyOS command line tools
+        if: steps.clt-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fSL --retry 3 -o /tmp/clt.zip "$CLT_URL"
+          unzip -q /tmp/clt.zip -d "$HOME"
+          rm /tmp/clt.zip
+
+      - name: Configure toolchain environment
+        run: |
+          CLT="$HOME/command-line-tools"
+          echo "COMMANDLINE_TOOL_DIR=$HOME" >> "$GITHUB_ENV"
+          echo "DEVECO_SDK_HOME=$CLT/sdk" >> "$GITHUB_ENV"
+          echo "NODE_HOME=$CLT/tool/node" >> "$GITHUB_ENV"
+          echo "$CLT/bin" >> "$GITHUB_PATH"
+          echo "$CLT/tool/node/bin" >> "$GITHUB_PATH"
+          echo "$CLT/sdk/default/openharmony/toolchains" >> "$GITHUB_PATH"
+          ls "$CLT/sdk/default"
+          hvigorw -v || true
+          ohpm -v || true
+
+      - name: Install dependencies
+        run: ohpm install --all
+
+      - name: Build unsigned debug HAP
+        run: |
+          # signingConfigs is empty in the repo; drop the product's
+          # signingConfig reference in the runner so hvigor emits an
+          # unsigned HAP, which we sign below with SDK debug material.
+          python3 - <<'PY'
+          import re
+          p = 'build-profile.json5'
+          s = open(p).read()
+          s = re.sub(r'\s*"signingConfig"\s*:\s*"[^"]*"\s*,', '', s)
+          open(p, 'w').write(s)
+          PY
+          hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon --stacktrace
+          find . -name '*.hap' -not -path './oh_modules/*' | tee /tmp/haps.txt
+          test -s /tmp/haps.txt
+
+      - name: Sign HAP with SDK debug material
+        run: |
+          set -euo pipefail
+          CLT="$HOME/command-line-tools"
+          SIGNING=$(dirname "$(find "$CLT/sdk" -name hap-sign-tool.jar | head -1)")
+          echo "signing dir: $SIGNING"
+          ls "$SIGNING"
+          UNSIGNED=$(grep -m1 'unsigned' /tmp/haps.txt || head -1 /tmp/haps.txt)
+          echo "unsigned: $UNSIGNED"
+          mkdir -p dist signwork
+          cp "$UNSIGNED" dist/plugnmeet-harmony-unsigned.hap
+          # OpenHarmony SDK ships debug signing material (public default
+          # password). Keys are generated/used only inside this runner.
+          PW=123456
+          KS="$SIGNING/OpenHarmony.p12"
+          for pair in "root:openharmony application root ca" "sub:openharmony application ca"; do
+            keytool -exportcert -rfc -alias "${pair#*:}" -keystore "$KS" \
+              -storetype PKCS12 -storepass "$PW" > "signwork/${pair%%:*}-ca.cer"
+          done
+          java -jar "$SIGNING/hap-sign-tool.jar" generate-app-cert \
+            -keyAlias "openharmony application release" \
+            -issuer "C=CN, O=OpenHarmony, OU=OpenHarmony Team, CN=OpenHarmony Application CA" \
+            -issuerKeyAlias "openharmony application ca" \
+            -subject "C=CN, O=OpenHarmony, OU=PlugNMeet, CN=PlugNMeet Harmony Debug" \
+            -signAlg SHA256withECDSA -keystoreFile "$KS" -keystorePwd "$PW" \
+            -keyPwd "$PW" -issuerKeyPwd "$PW" -outForm certChain \
+            -rootCaCertFile signwork/root-ca.cer -subCaCertFile signwork/sub-ca.cer \
+            -outFile signwork/app.cer
+          python3 - "$SIGNING/UnsgnedDebugProfileTemplate.json" signwork/profile.json \
+            "$BUNDLE_NAME" signwork/app.cer <<'PY'
+          import json, sys
+          template, target, bundle, chain = sys.argv[1:]
+          profile = json.load(open(template))
+          certs = open(chain).read()
+          marker = "-----BEGIN CERTIFICATE-----"
+          leaf = certs[:certs.index(marker, len(marker))]
+          profile["bundle-info"]["bundle-name"] = bundle
+          profile["bundle-info"]["development-certificate"] = leaf
+          profile["validity"] = {"not-before": 1600000000, "not-after": 2500000000}
+          profile.pop("debug-info", None)
+          json.dump(profile, open(target, "w"))
+          PY
+          java -jar "$SIGNING/hap-sign-tool.jar" sign-profile \
+            -keyAlias "openharmony application profile release" \
+            -signAlg SHA256withECDSA -mode localSign \
+            -profileCertFile "$SIGNING/OpenHarmonyProfileRelease.pem" \
+            -inFile signwork/profile.json -outFile signwork/profile.p7b \
+            -keystoreFile "$KS" -keystorePwd "$PW" -keyPwd "$PW"
+          java -jar "$SIGNING/hap-sign-tool.jar" sign-app \
+            -keyAlias "openharmony application release" \
+            -signAlg SHA256withECDSA -mode localSign \
+            -appCertFile signwork/app.cer \
+            -profileFile signwork/profile.p7b \
+            -inFile dist/plugnmeet-harmony-unsigned.hap \
+            -outFile dist/plugnmeet-harmony-debug-signed.hap \
+            -keystoreFile "$KS" -keystorePwd "$PW" -keyPwd "$PW"
+          ls -lh dist/
+
+      - name: Upload HAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugnmeet-harmony-hap
+          path: dist/*.hap
+          if-no-files-found: error
