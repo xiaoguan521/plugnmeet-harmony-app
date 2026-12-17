@@ -390,7 +390,7 @@ export struct PlugNmeetMeetingView {
           })
           .onSslErrorEventReceive((event) => {
             if (event) {
-              this.callbacks.onMeetingError?.(`SSL证书异常: ${event.url}`, 'onSslErrorEventReceive');
+              this.callbacks.onMeetingError?.(`SSL证书异常: ${event.error}`, 'onSslErrorEventReceive');
               event.handler.handleCancel();
             }
           })
