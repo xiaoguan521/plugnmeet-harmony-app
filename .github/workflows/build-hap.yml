@@ -70,62 +70,39 @@ jobs:
           find . -name '*.hap' -not -path './oh_modules/*' | tee /tmp/haps.txt
           test -s /tmp/haps.txt
 
-      - name: Sign HAP with SDK debug material
+      - name: Sign HAP with AGC debug certificate
+        env:
+          HARMONY_P12_B64: ${{ secrets.HARMONY_P12_B64 }}
+          HARMONY_CER_B64: ${{ secrets.HARMONY_CER_B64 }}
+          HARMONY_P7B_B64: ${{ secrets.HARMONY_P7B_B64 }}
+          HARMONY_KEYSTORE_PASSWORD: ${{ secrets.HARMONY_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
+          # Signing material comes only from repo Secrets (set by the owner
+          # directly in GitHub). Never commit p12/cer/p7b or the password.
+          for v in HARMONY_P12_B64 HARMONY_CER_B64 HARMONY_P7B_B64 HARMONY_KEYSTORE_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "missing secret: $v" >&2; exit 1; fi
+          done
           CLT="$HOME/command-line-tools"
           SIGNING=$(dirname "$(find "$CLT/sdk" -name hap-sign-tool.jar | head -1)")
-          echo "signing dir: $SIGNING"
-          ls "$SIGNING"
           UNSIGNED=$(grep -m1 'unsigned' /tmp/haps.txt || head -1 /tmp/haps.txt)
           echo "unsigned: $UNSIGNED"
           mkdir -p dist signwork
           cp "$UNSIGNED" dist/plugnmeet-harmony-unsigned.hap
-          # OpenHarmony SDK ships debug signing material (public default
-          # password). Keys are generated/used only inside this runner.
-          PW=123456
-          KS="$SIGNING/OpenHarmony.p12"
-          for pair in "root:openharmony application root ca" "sub:openharmony application ca"; do
-            keytool -exportcert -rfc -alias "${pair#*:}" -keystore "$KS" \
-              -storetype PKCS12 -storepass "$PW" > "signwork/${pair%%:*}-ca.cer"
-          done
-          java -jar "$SIGNING/hap-sign-tool.jar" generate-app-cert \
-            -keyAlias "openharmony application release" \
-            -issuer "C=CN, O=OpenHarmony, OU=OpenHarmony Team, CN=OpenHarmony Application CA" \
-            -issuerKeyAlias "openharmony application ca" \
-            -subject "C=CN, O=OpenHarmony, OU=PlugNMeet, CN=PlugNMeet Harmony Debug" \
-            -signAlg SHA256withECDSA -keystoreFile "$KS" -keystorePwd "$PW" \
-            -keyPwd "$PW" -issuerKeyPwd "$PW" -outForm certChain \
-            -rootCaCertFile signwork/root-ca.cer -subCaCertFile signwork/sub-ca.cer \
-            -outFile signwork/app.cer
-          python3 - "$SIGNING/UnsgnedDebugProfileTemplate.json" signwork/profile.json \
-            "$BUNDLE_NAME" signwork/app.cer <<'PY'
-          import json, sys
-          template, target, bundle, chain = sys.argv[1:]
-          profile = json.load(open(template))
-          certs = open(chain).read()
-          marker = "-----BEGIN CERTIFICATE-----"
-          leaf = certs[:certs.index(marker, len(marker))]
-          profile["bundle-info"]["bundle-name"] = bundle
-          profile["bundle-info"]["development-certificate"] = leaf
-          profile["validity"] = {"not-before": 1600000000, "not-after": 2500000000}
-          profile.pop("debug-info", None)
-          json.dump(profile, open(target, "w"))
-          PY
-          java -jar "$SIGNING/hap-sign-tool.jar" sign-profile \
-            -keyAlias "openharmony application profile release" \
-            -signAlg SHA256withECDSA -mode localSign \
-            -profileCertFile "$SIGNING/OpenHarmonyProfileRelease.pem" \
-            -inFile signwork/profile.json -outFile signwork/profile.p7b \
-            -keystoreFile "$KS" -keystorePwd "$PW" -keyPwd "$PW"
+          printf '%s' "$HARMONY_P12_B64" | base64 -d > signwork/harmony.p12
+          printf '%s' "$HARMONY_CER_B64" | base64 -d > signwork/harmony.cer
+          printf '%s' "$HARMONY_P7B_B64" | base64 -d > signwork/harmony.p7b
           java -jar "$SIGNING/hap-sign-tool.jar" sign-app \
-            -keyAlias "openharmony application release" \
+            -keyAlias harmony \
             -signAlg SHA256withECDSA -mode localSign \
-            -appCertFile signwork/app.cer \
-            -profileFile signwork/profile.p7b \
+            -appCertFile signwork/harmony.cer \
+            -profileFile signwork/harmony.p7b \
             -inFile dist/plugnmeet-harmony-unsigned.hap \
             -outFile dist/plugnmeet-harmony-debug-signed.hap \
-            -keystoreFile "$KS" -keystorePwd "$PW" -keyPwd "$PW"
+            -keystoreFile signwork/harmony.p12 \
+            -keystorePwd "$HARMONY_KEYSTORE_PASSWORD" \
+            -keyPwd "$HARMONY_KEYSTORE_PASSWORD"
+          rm -rf signwork
           ls -lh dist/
 
       - name: Upload HAP artifact
